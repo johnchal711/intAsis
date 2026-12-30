@@ -1,0 +1,1409 @@
+#Region  Project Attributes 
+	#ApplicationLabel: Interview AI Assistant
+	#VersionCode: 1
+	#VersionName: 1.0
+	#SupportedOrientations: unspecified
+	#CanInstallToExternalStorage: False
+#End Region
+
+#Region  Activity Attributes 
+	#FullScreen: False
+	#IncludeTitle: True
+#End Region
+
+Sub Process_Globals
+	Public GroqKey As String = "g"
+	Public ApiUrl As String = "https://api.groq.com/openai/v1/chat/completions"
+	'Public ModelName As String = "llama-3.1-8b-instant"
+	Public ModelName As String = "openai/gpt-oss-20b"
+	
+	Public LastQuestion As String = ""
+	Public LastQuestionTime As Long = 0
+End Sub
+
+Sub Globals
+	Private rp As RuntimePermissions
+	Private SpeechRecognizer As JavaObject
+	Private SpeechIntent As Intent
+	Private IsListening As Boolean = False
+	Private RecognizerCreated As Boolean = False
+	
+	Private AutoMode As Boolean = False
+	Private IsBusy As Boolean = False
+	Private AIRequestCounter As Int = 0
+	Private CurrentAIJobName As String = ""
+	Private CurrentQuestion As String = ""
+	Private FullTranscript As String = ""
+	Private SessionStartedAt As Long = 0
+	Private LastSavedTranscriptFile As String = ""
+	
+	Private CVText As String = ""
+	Private JDText As String = ""
+	Private QuestionsText As String = ""
+	
+	Private btnStartAuto As Button
+	Private btnStopAuto As Button
+	Private btnClear As Button
+	
+	Private lblStatus As Label
+	Private lblHeardTitle As Label
+	Private lblHeard As Label
+	Private lblAnswerTitle As Label
+	Private txtAnswer As EditText
+	
+	Private TTS1 As TTS
+	
+	Private IsMuted As Boolean = True
+	Private btnMute As Button
+	Private LastAnswerToRead As String = ""
+	
+	'Questions detected while Groq is generating another answer.
+	Private PendingQuestions As List
+
+	'Combines speech fragments into a complete question.
+	Private PendingSpeech As String = ""
+	Private QuestionTimer As Timer
+
+	'Prevents the watchdog from starting multiple recognisers.
+	Private ListeningWatchdog As Timer
+	
+	Private PreviousQuestion As String = ""
+	Private PreviousAnswer As String = ""
+	
+	Private ActiveQuestion As String = ""
+	Private PreviousQuestion As String = ""
+	Private PreviousAnswer As String = ""
+	Private RecentSpokenContext As String = ""
+	
+End Sub
+
+
+
+Sub Activity_Create(FirstTime As Boolean)
+	
+
+	
+	PendingQuestions.Initialize
+
+	'QuestionTimer.Initialize("QuestionTimer", 1800) if it is too fast use the one below
+	QuestionTimer.Initialize("QuestionTimer", 2500)
+	QuestionTimer.Enabled = False
+
+	ListeningWatchdog.Initialize("ListeningWatchdog", 4000)
+	ListeningWatchdog.Enabled = True
+
+	TTS1.Initialize("TTS1")
+	Activity.Color = Colors.White
+	
+	
+	
+	
+	lblStatus.Initialize("")
+	lblStatus.Text = "Press Start Auto. The CV, job description and questions will load automatically."
+	lblStatus.TextSize = 15
+	lblStatus.TextColor = Colors.Black
+	Activity.AddView(lblStatus, 10dip, 10dip, Activity.Width - 20dip, 45dip)
+	
+	
+	
+	
+	Dim ButtonGap As Int = 6dip
+	Dim ButtonWidth As Int = (Activity.Width - (ButtonGap * 5)) / 4
+
+	btnStartAuto.Initialize("btnStartAuto")
+	btnStartAuto.Text = "Start"
+	btnStartAuto.TextSize = 12
+	Activity.AddView(btnStartAuto, ButtonGap, 65dip, ButtonWidth, 45dip)
+
+	btnStopAuto.Initialize("btnStopAuto")
+	btnStopAuto.Text = "Stop Save"
+	btnStopAuto.TextSize = 12
+	Activity.AddView(btnStopAuto, ButtonGap * 2 + ButtonWidth, 65dip, ButtonWidth, 45dip)
+
+	btnClear.Initialize("btnClear")
+	btnClear.Text = "Clear"
+	btnClear.TextSize = 12
+	Activity.AddView(btnClear, ButtonGap * 3 + ButtonWidth * 2, 65dip, ButtonWidth, 45dip)
+
+	btnMute.Initialize("btnMute")
+	btnMute.Text = "Unmute"
+	btnMute.TextSize = 12
+	Activity.AddView(btnMute, ButtonGap * 4 + ButtonWidth * 3, 65dip, ButtonWidth, 45dip)
+	
+	
+	lblHeardTitle.Initialize("")
+	lblHeardTitle.Text = "Heard Question:"
+	lblHeardTitle.TextSize = 15
+	lblHeardTitle.TextColor = Colors.Black
+	Activity.AddView(lblHeardTitle, 10dip, 130dip, Activity.Width - 20dip, 25dip)
+	
+	lblHeard.Initialize("")
+	lblHeard.Text = "Nothing heard yet."
+	lblHeard.TextSize = 15
+	lblHeard.TextColor = Colors.Blue
+	Activity.AddView(lblHeard, 10dip, 160dip, Activity.Width - 20dip, 80dip)
+	
+	lblAnswerTitle.Initialize("")
+	lblAnswerTitle.Text = "AI Answer:"
+	lblAnswerTitle.TextSize = 15
+	lblAnswerTitle.TextColor = Colors.Black
+	Activity.AddView(lblAnswerTitle, 10dip, 250dip, Activity.Width - 20dip, 25dip)
+	
+	txtAnswer.Initialize("")
+	txtAnswer.Text = ""
+	txtAnswer.Hint = "AI answer will appear here..."
+	txtAnswer.TextSize = 15
+	txtAnswer.SingleLine = False
+	txtAnswer.Gravity = Gravity.TOP
+	Activity.AddView(txtAnswer, 10dip, 280dip, Activity.Width - 20dip, Activity.Height - 290dip)
+	
+
+	
+	
+End Sub
+
+Sub SpeakAnswer(Text As String)
+	If Text.Trim = "" Then Return
+
+	LastAnswerToRead = Text
+
+	If IsMuted Then Return
+
+	TTS1.Stop
+	TTS1.Speak(Text, True)
+End Sub
+
+
+Private Sub NormalizeSpeech(Text As String) As String
+
+	Dim q As String = Text.ToLowerCase.Trim
+
+	q = q.Replace("?", "")
+	q = q.Replace(".", "")
+	q = q.Replace(",", "")
+	q = q.Replace("!", "")
+	q = q.Replace(":", "")
+	q = q.Replace(";", "")
+	q = q.Replace(Chr(34), "")
+
+	Do While q.Contains("  ")
+		q = q.Replace("  ", " ")
+	Loop
+
+	Return q.Trim
+
+End Sub
+
+Sub Activity_Resume
+
+End Sub
+
+Sub btnMute_Click
+	IsMuted = Not(IsMuted)
+
+	If IsMuted Then
+		btnMute.Text = "Unmute"
+		TTS1.Stop
+		ToastMessageShow("Voice muted", False)
+	Else
+		btnMute.Text = "Mute"
+		ToastMessageShow("Voice on", False)
+
+		If LastAnswerToRead.Trim <> "" Then
+			TTS1.Speak(LastAnswerToRead, True)
+		End If
+	End If
+End Sub
+
+Sub Activity_Pause (UserClosed As Boolean)
+	StopListening(True)
+End Sub
+
+
+Private Sub LoadAssetText(FileName As String) As String
+	Try
+		If File.Exists(File.DirAssets, FileName) = False Then
+			Return "[MISSING FILE: " & FileName & "] Add it in B4A Files tab."
+		End If
+		
+		Return File.ReadString(File.DirAssets, FileName)
+	Catch
+		Log(LastException)
+		Return "[ERROR READING FILE: " & FileName & "]"
+	End Try
+End Sub
+
+Sub btnStartAuto_Click
+	If GroqKey.Trim = "" Or GroqKey.Contains("PASTE_YOUR") Then
+		ToastMessageShow("Add your new Groq API key in Process_Globals first.", True)
+		Return
+	End If
+	
+	If CVText = "" Then CVText = LoadAssetText("cv.txt")
+	If JDText = "" Then JDText = LoadAssetText("job_description.txt")
+	If QuestionsText = "" Then QuestionsText = LoadAssetText("interview_questions.txt")
+	
+	If CVText.StartsWith("[MISSING") Or JDText.StartsWith("[MISSING") Or QuestionsText.StartsWith("[MISSING") Then
+		lblStatus.Text = "One or more files are missing. Check B4A Files tab."
+		Return
+	End If
+	
+	If rp.Check(rp.PERMISSION_RECORD_AUDIO) = False Then
+		rp.CheckAndRequest(rp.PERMISSION_RECORD_AUDIO)
+		Wait For Activity_PermissionResult (Permission As String, Result As Boolean)
+		If Result = False Then
+			lblStatus.Text = "Microphone permission denied."
+			Return
+		End If
+	End If
+	
+	AutoMode = True
+	IsBusy = False
+	
+	If SessionStartedAt = 0 Then
+		SessionStartedAt = DateTime.Now
+		FullTranscript = ""
+		AppendTranscript("SESSION", "Interview transcription started.")
+	End If
+	
+	lblStatus.Text = "Auto mode started. Listening and creating the transcript..."
+	StartListening
+End Sub
+
+Sub btnStopAuto_Click
+	AutoMode = False
+	QuestionTimer.Enabled = False
+	PendingSpeech = ""
+	PendingQuestions.Clear
+	
+	IsBusy = False
+	StopListening(False)
+	
+	If FullTranscript.Trim = "" Then
+		lblStatus.Text = "Stopped. There was no transcript to save."
+		Return
+	End If
+	
+	AppendTranscript("SESSION", "Interview transcription stopped.")
+	Dim SavedFile As String = SaveTranscript
+	
+	If SavedFile <> "" Then
+		lblStatus.Text = "Stopped and saved in app storage: " & SavedFile
+		ToastMessageShow("Transcript saved as " & SavedFile, True)
+	Else
+		lblStatus.Text = "Stopped, but the transcript could not be saved."
+	End If
+End Sub
+
+Sub ListeningWatchdog_Tick
+
+	If AutoMode = False Then Return
+	If IsListening Then Return
+
+	'If the question-completion timer is running, allow it to finish.
+	If QuestionTimer.Enabled Then Return
+
+	'Do not repeatedly restart while changing application state.
+	If IsBusy And PendingQuestions.Size > 0 Then Return
+
+	Log("Watchdog restarting speech recognition")
+	StartListening
+
+End Sub
+
+Sub btnClear_Click
+	
+	ActiveQuestion = ""
+	PreviousQuestion = ""
+	PreviousAnswer = ""
+	RecentSpokenContext = ""
+
+	PendingSpeech = ""
+	QuestionTimer.Enabled = False
+
+	If PendingQuestions.IsInitialized Then
+		PendingQuestions.Clear
+	End If
+	
+	
+	
+	'Invalidate any Groq reply that was requested before Clear was pressed.
+	AIRequestCounter = AIRequestCounter + 1
+	CurrentAIJobName = ""
+	
+	AutoMode = False
+	IsBusy = False
+	StopListening(True)
+	
+	'Clear the information shown on the screen.
+	lblHeard.Text = "Nothing heard yet."
+	txtAnswer.Text = ""
+	
+	'Clear the current interview transcript.
+	CurrentQuestion = ""
+	PendingSpeech = ""
+
+	QuestionTimer.Enabled = False
+
+	If PendingQuestions.IsInitialized Then
+		PendingQuestions.Clear
+	End If
+
+	LastQuestion = ""
+	LastQuestionTime = 0
+	FullTranscript = ""
+	SessionStartedAt = 0
+	LastSavedTranscriptFile = ""
+	
+	'Unload the files so Start Auto reads fresh copies next time.
+	CVText = ""
+	JDText = ""
+	QuestionsText = ""
+	
+	lblStatus.Text = "Everything cleared. Press Start Auto to begin again."
+	ToastMessageShow("Cleared.", False)
+End Sub
+
+Private Sub StartListening
+	If AutoMode = False Then Return
+	If IsListening = True Then Return
+
+	Try
+		Dim ctxt As JavaObject
+		ctxt.InitializeContext
+
+		Dim srStatic As JavaObject
+		srStatic.InitializeStatic("android.speech.SpeechRecognizer")
+
+		Dim available As Boolean
+		available = srStatic.RunMethod("isRecognitionAvailable", Array(ctxt))
+
+		If available = False Then
+			lblStatus.Text = "Speech recognition is not available on this device."
+			Return
+		End If
+
+		'Create the recognizer only when needed.
+		If RecognizerCreated = False Then
+			SpeechRecognizer = srStatic.RunMethod("createSpeechRecognizer", Array(ctxt))
+
+			Dim listener As Object
+			listener = SpeechRecognizer.CreateEventFromUI( _
+				"android.speech.RecognitionListener", "SR", Null)
+			SpeechRecognizer.RunMethod("setRecognitionListener", Array(listener))
+			RecognizerCreated = True
+		End If
+
+		SpeechIntent.Initialize("android.speech.action.RECOGNIZE_SPEECH", "")
+		SpeechIntent.PutExtra("android.speech.extra.LANGUAGE_MODEL", "free_form")
+		SpeechIntent.PutExtra("android.speech.extra.PARTIAL_RESULTS", True)
+		SpeechIntent.PutExtra("android.speech.extra.MAX_RESULTS", 3)
+		SpeechIntent.PutExtra("android.speech.extra.LANGUAGE", "en-GB")
+		SpeechIntent.PutExtra( _
+			"android.speech.extra.SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS", 2800)
+		SpeechIntent.PutExtra( _
+			"android.speech.extra.SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS", 2000)
+		SpeechIntent.PutExtra( _
+			"android.speech.extra.SPEECH_INPUT_MINIMUM_LENGTH_MILLIS", 4000)
+
+		SpeechRecognizer.RunMethod("startListening", Array(SpeechIntent))
+		IsListening = True
+		lblStatus.Text = "Listening..."
+
+	Catch
+		IsListening = False
+		lblStatus.Text = "Speech start error: " & LastException.Message
+	End Try
+End Sub
+
+Private Sub StopListening(DestroyRecognizer As Boolean)
+	Try
+		If RecognizerCreated Then
+			SpeechRecognizer.RunMethod("cancel", Null)
+
+			If DestroyRecognizer Then
+				SpeechRecognizer.RunMethod("destroy", Null)
+				RecognizerCreated = False
+			End If
+		End If
+	Catch
+		Log(LastException)
+	End Try
+
+	IsListening = False
+End Sub
+
+
+Private Sub SelectBestRecognitionResult(Results As List) As String
+
+	If Results.IsInitialized = False Then Return ""
+	If Results.Size = 0 Then Return ""
+
+	'First look for an alternative that resembles a question.
+	For Each Alternative As String In Results
+		If LooksLikeQuestion(Alternative) Then
+			Return Alternative
+		End If
+	Next
+
+	'If none resembles a question, use Android's first result.
+	Return Results.Get(0)
+
+End Sub
+
+Sub SR_Event(MethodName As String, Args() As Object)
+
+    Select MethodName
+
+        Case "onReadyForSpeech"
+            lblStatus.Text = "Listening..."
+
+        Case "onBeginningOfSpeech"
+            lblStatus.Text = "Speech detected..."
+
+            'The interviewer continued speaking, so do not process
+            'the existing buffer yet.
+            QuestionTimer.Enabled = False
+
+        Case "onPartialResults"
+            Try
+                Dim bundle As JavaObject = Args(0)
+
+                Dim partialResults As List
+                partialResults = bundle.RunMethod( _
+                    "getStringArrayList", _
+                    Array("results_recognition"))
+
+                If partialResults.IsInitialized And partialResults.Size > 0 Then
+
+                    Dim PartialText As String = partialResults.Get(0)
+
+                    If PendingSpeech.Trim = "" Then
+                        lblHeard.Text = PartialText
+                    Else
+                        lblHeard.Text = PendingSpeech & " " & PartialText
+                    End If
+                End If
+
+            Catch
+                Log(LastException)
+            End Try
+
+        Case "onResults"
+            IsListening = False
+
+            Try
+                Dim bundle As JavaObject = Args(0)
+
+                Dim results As List
+                results = bundle.RunMethod( _
+                    "getStringArrayList", _
+                    Array("results_recognition"))
+
+                If results.IsInitialized And results.Size > 0 Then
+
+                    Dim HeardText As String
+                    HeardText = SelectBestRecognitionResult(results)
+
+                    AddSpeechToBuffer(HeardText)
+
+                Else
+                    RestartListening
+                End If
+
+            Catch
+                lblStatus.Text = "Speech result error: " & _
+                    LastException.Message
+
+                RestartListening
+            End Try
+
+        Case "onError"
+            IsListening = False
+
+            Dim ErrorCode As Int = Args(0)
+
+            '6 = speech timeout
+            '7 = no recognition match
+            '8 = recogniser busy
+            If ErrorCode = 6 Or ErrorCode = 7 Then
+                lblStatus.Text = "No clear speech heard. Listening again..."
+            Else If ErrorCode = 8 Then
+                lblStatus.Text = "Speech recogniser busy. Recovering..."
+            Else
+                lblStatus.Text = "Speech error " & ErrorCode & _
+                    ". Listening again..."
+            End If
+
+            RestartListening
+
+        Case "onEndOfSpeech"
+            lblStatus.Text = "Processing speech..."
+
+	End Select
+
+End Sub
+
+
+Private Sub AddSpeechToBuffer(Text As String)
+
+	Dim CleanText As String = Text.Trim
+
+	If CleanText = "" Then
+		RestartListening
+		Return
+	End If
+
+	If PendingSpeech.Trim = "" Then
+		PendingSpeech = CleanText
+	Else
+		PendingSpeech = PendingSpeech & " " & CleanText
+	End If
+
+	lblHeard.Text = PendingSpeech
+
+	'Restart the completion delay every time another speech
+	'fragment is received.
+	QuestionTimer.Enabled = False
+	QuestionTimer.Enabled = True
+
+	RestartListening
+
+End Sub
+
+
+Sub QuestionTimer_Tick
+
+	QuestionTimer.Enabled = False
+
+	Dim CompleteSpeech As String = PendingSpeech.Trim
+	PendingSpeech = ""
+
+	If CompleteSpeech = "" Then Return
+
+	SpeechResult(CompleteSpeech)
+
+End Sub
+
+Private Sub LooksLikeQuestion(Text As String) As Boolean
+
+	Dim OriginalText As String = Text.Trim
+
+	If OriginalText.Length < 3 Then Return False
+
+	'Accept punctuation-based questions before NormalizeSpeech
+	'removes the question mark.
+	If OriginalText.EndsWith("?") Then Return True
+
+	Dim q As String = NormalizeSpeech(OriginalText)
+
+	If q.Length < 3 Then Return False
+
+	'------------------------------------------------------------
+	'1. SHORT FOLLOW-UP QUESTIONS
+	'------------------------------------------------------------
+
+	Dim ShortQuestions As List
+	ShortQuestions.Initialize
+
+	ShortQuestions.AddAll(Array As String( _
+        "why", _
+        "how", _
+        "when", _
+        "where", _
+        "who", _
+        "which one", _
+        "why not", _
+        "how so", _
+        "and why", _
+        "and how", _
+        "and then", _
+        "what else", _
+        "what next", _
+        "anything else", _
+        "in what way", _
+        "what happened", _
+        "what happened next", _
+        "what result", _
+        "what was the result", _
+        "what did you learn", _
+        "what would you change", _
+        "would you do it again", _
+        "how did that help", _
+        "how did that work", _
+        "how did you do that", _
+        "why did you do that", _
+        "why did you choose that", _
+        "why did you choose this", _
+        "what do you mean", _
+        "what do you mean by that", _
+        "can you clarify", _
+        "could you clarify", _
+        "can you elaborate", _
+        "could you elaborate", _
+        "can you expand", _
+        "could you expand", _
+        "can you be more specific", _
+        "could you be more specific", _
+        "can you expand on that", _
+        "could you expand on that", _
+        "can you elaborate on that", _
+        "could you elaborate on that", _
+		"and why", _
+		"and how", _
+		"and then", _
+		"what result", _
+		"what was the result", _
+		"what did you learn", _
+		"what would you change", _
+		"how did that help", _
+		"how did you do that", _
+		"why did you do that", _
+		"why did you choose that", _
+		"why did you choose this", _
+		"what do you mean", _
+		"can you clarify", _
+		"could you clarify" _
+    ))
+
+	For Each ShortItem As String In ShortQuestions
+		If q = ShortItem Then Return True
+	Next
+
+	'------------------------------------------------------------
+	'2. QUESTIONS BEGINNING WITH QUESTION WORDS
+	'------------------------------------------------------------
+
+	Dim QuestionStarters As List
+	QuestionStarters.Initialize
+
+	QuestionStarters.AddAll(Array As String( _
+        "what ", _
+        "why ", _
+        "how ", _
+        "when ", _
+        "where ", _
+        "who ", _
+        "which ", _
+        "whose ", _
+        "do ", _
+        "does ", _
+        "did ", _
+        "can ", _
+        "could ", _
+        "would ", _
+        "should ", _
+        "will ", _
+        "is ", _
+        "are ", _
+        "was ", _
+        "were ", _
+        "have ", _
+        "has ", _
+        "had ", _
+        "may i ", _
+        "might you " _
+    ))
+
+	For Each QuestionStarter As String In QuestionStarters
+		If q.StartsWith(QuestionStarter) Then Return True
+	Next
+
+	'------------------------------------------------------------
+	'3. INTERVIEW INSTRUCTIONS THAT FUNCTION AS QUESTIONS
+	'------------------------------------------------------------
+
+	Dim InstructionStarters As List
+	InstructionStarters.Initialize
+
+	InstructionStarters.AddAll(Array As String( _
+        "tell me ", _
+        "tell us ", _
+        "describe ", _
+        "explain ", _
+        "outline ", _
+        "discuss ", _
+        "summarise ", _
+        "compare ", _
+        "give me ", _
+        "give us ", _
+        "provide an example ", _
+        "share an example ", _
+        "walk me through ", _
+        "walk us through ", _
+        "talk me through ", _
+        "talk us through ", _
+        "take me through ", _
+        "take us through ", _
+        "expand on ", _
+        "elaborate on ", _
+        "clarify ", _
+        "say more about ", _
+        "tell me more about ", _
+        "tell us more about ", _
+        "expand on ", _
+        "elaborate on ", _
+        "clarify ", _
+        "say more about ", _
+        "tell us more about ", _
+        "tell me more about " _
+    ))
+
+	For Each InstructionStarter As String In InstructionStarters
+		If q.StartsWith(InstructionStarter) Then Return True
+	Next
+
+	'------------------------------------------------------------
+	'4. INDIRECT AND HYPOTHETICAL QUESTIONS
+	'------------------------------------------------------------
+
+	Dim IndirectPatterns As List
+	IndirectPatterns.Initialize
+
+	IndirectPatterns.AddAll(Array As String( _
+        "we would like to know ", _
+        "we'd like to know ", _
+        "i would like to know ", _
+        "i'd like to know ", _
+        "i would be interested to hear ", _
+        "i'd be interested to hear ", _
+        "we would be interested to hear ", _
+        "we'd be interested to hear ", _
+        "help us understand ", _
+        "help me understand ", _
+        "imagine that ", _
+        "imagine you ", _
+        "suppose that ", _
+        "suppose you ", _
+        "let us say ", _
+        "let's say ", _
+        "in this situation ", _
+        "in that situation ", _
+        "in this scenario ", _
+        "in that scenario ", _
+        "consider a situation ", _
+        "consider a scenario " _
+    ))
+
+	For Each IndirectItem As String In IndirectPatterns
+		If q.Contains(IndirectItem) Then Return True
+	Next
+
+	'------------------------------------------------------------
+	'5. STRONG INTERVIEW QUESTION PATTERNS
+	'------------------------------------------------------------
+
+	Dim InterviewPatterns As List
+	InterviewPatterns.Initialize
+
+	InterviewPatterns.AddAll(Array As String( _
+        "tell me about", _
+        "tell us about", _
+        "can you tell", _
+        "could you tell", _
+        "give me an example", _
+        "give us an example", _
+        "provide an example", _
+        "share an example", _
+        "walk me through", _
+        "walk us through", _
+        "talk me through", _
+        "talk us through", _
+        "take me through", _
+        "take us through", _
+        "why are you interested", _
+        "why did you apply", _
+        "why this role", _
+        "why this position", _
+        "why this company", _
+        "why this organisation", _
+        "why this institution", _
+        "why do you want", _
+        "what makes you", _
+        "why are you a good fit", _
+        "are you a good fit", _
+        "what can you bring", _
+        "what would you bring", _
+        "what are your strengths", _
+        "what are your weaknesses", _
+        "biggest strength", _
+        "greatest strength", _
+        "biggest weakness", _
+        "greatest weakness", _
+        "greatest achievement", _
+        "biggest achievement", _
+        "proudest achievement", _
+        "tell us about yourself", _
+        "tell me about yourself", _
+        "tell me about a time", _
+        "tell us about a time", _
+        "describe a time", _
+        "give an example of a time", _
+        "give us an example of a time", _
+        "situation where", _
+        "time when", _
+        "difficult situation", _
+        "challenging situation", _
+        "handled conflict", _
+        "handle conflict", _
+        "deal with conflict", _
+        "dealt with conflict", _
+        "working under pressure", _
+        "worked under pressure", _
+        "meet a deadline", _
+        "met a deadline", _
+        "missed a deadline", _
+        "how would you handle", _
+        "what would you do", _
+        "what did you learn", _
+        "what was the result", _
+        "what would you change", _
+        "what experience do you", _
+        "what relevant experience", _
+        "what skills do you", _
+        "what relevant skills", _
+        "where do you see yourself", _
+        "why should we hire you", _
+        "why should we select you", _
+        "why should we choose you", _
+        "why should we appoint you", _
+        "do you have any questions", _
+        "is there anything else", _
+		"tell me about an occasion", _
+		"describe an occasion", _
+		"give an example of when", _
+		"give us an example of when", _
+		"can you provide an example", _
+		"could you provide an example", _
+		"can you recall a time", _
+		"could you recall a time", _
+		"experience of dealing with", _
+		"occasion when", _
+		"instance when", _
+		"example where", _
+		"challenge you faced", _
+		"problem you solved", _
+		"decision you made", _
+		"mistake you made", _
+		"failure you experienced", _
+		"successful outcome", _
+		"worked as part of a team", _
+		"led a team", _
+		"managed a disagreement", _
+		"resolved a conflict", _
+		"managed competing priorities", _
+		"adapted your approach", _
+		"received difficult feedback", _
+		"gave difficult feedback", _
+		"supported a struggling learner", _
+		"dealt with a difficult customer", _
+		"demonstrated leadership", _
+		"demonstrated resilience", _
+		"demonstrated initiative", _
+		"demonstrated teamwork", _
+        "anything you would like to add" _
+    ))
+
+	For Each InterviewItem As String In InterviewPatterns
+		If q.Contains(InterviewItem) Then Return True
+	Next
+
+	'------------------------------------------------------------
+	'6. QUESTIONS EMBEDDED AFTER AN INTRODUCTION OR SCENARIO
+	'
+	'Example:
+	'"A learner refuses support. What would you do?"
+	'------------------------------------------------------------
+
+	Dim EmbeddedPatterns As List
+	EmbeddedPatterns.Initialize
+
+	EmbeddedPatterns.AddAll(Array As String( _
+        " what ", _
+        " why ", _
+        " how ", _
+        " when ", _
+        " where ", _
+        " who ", _
+        " which ", _
+        " whose ", _
+        " can you ", _
+        " could you ", _
+        " would you ", _
+        " should you ", _
+        " will you ", _
+        " do you ", _
+        " does this ", _
+        " did you ", _
+        " have you ", _
+        " has this ", _
+        " are you ", _
+        " is this ", _
+        " tell me ", _
+        " tell us ", _
+        " describe ", _
+        " explain ", _
+        " outline ", _
+        " discuss ", _
+        " give me ", _
+        " give us ", _
+        " walk me through ", _
+        " walk us through ", _
+        " talk me through ", _
+        " talk us through ", _
+        " take me through ", _
+        " take us through " _
+    ))
+
+	Dim PaddedText As String = " " & q & " "
+
+	For Each EmbeddedItem As String In EmbeddedPatterns
+		If PaddedText.Contains(EmbeddedItem) Then Return True
+	Next
+
+	'------------------------------------------------------------
+	'7. CONFIRMATION-STYLE AND REPEATED QUESTIONS
+	'------------------------------------------------------------
+
+	Dim ConfirmationPatterns As List
+	ConfirmationPatterns.Initialize
+
+	ConfirmationPatterns.AddAll(Array As String( _
+        "you are asking if", _
+        "you are asking whether", _
+        "you are asking me if", _
+        "you are asking me whether", _
+        "are you asking if", _
+        "are you asking whether", _
+        "are you asking me if", _
+        "are you asking me whether", _
+        "you mean", _
+        "do you mean", _
+        "so you mean", _
+        "so are you asking", _
+        "so are you saying", _
+        "so the question is", _
+        "the question is", _
+        "you want to know if", _
+        "you want to know whether", _
+        "are you asking about", _
+        "is your question about", _
+        "do you want me to explain", _
+        "do you want me to describe", _
+        "do you want an example", _
+        "if i understand correctly", _
+        "if i understood correctly", _
+        "if i have understood correctly", _
+        "am i right in thinking", _
+        "are you referring to", _
+        "would you like me to", _
+        "would you like an example", _
+        "would you like me to explain", _
+        "would you like me to describe", _
+        "should i explain", _
+        "should i give an example", _
+        "shall i explain", _
+        "shall i give an example" _
+    ))
+
+	For Each ConfirmationItem As String In ConfirmationPatterns
+		If q.Contains(ConfirmationItem) Then Return True
+	Next
+
+	'No reliable question pattern was found.
+	Return False
+
+End Sub
+
+Sub SpeechResult(Text As String)
+
+	Dim CleanText As String = Text.Trim
+
+	If CleanText = "" Then
+		RestartListening
+		Return
+	End If
+
+	lblHeard.Text = CleanText
+
+	If ShouldSendToAI(CleanText) = False Then
+
+		AppendTranscript("SPEECH", CleanText)
+
+		'Keep a small amount of recent speech because it may contain
+		'the candidate's answer that caused the follow-up.
+		RecentSpokenContext = CleanText
+
+		RestartListening
+		Return
+	End If
+
+	AppendTranscript("INTERVIEW QUESTION", CleanText)
+
+	If IsBusy = False Then
+
+		CurrentQuestion = CleanText
+		SendQuestionToAI(CleanText)
+
+	Else
+		If QuestionAlreadyQueued(CleanText) = False Then
+			PendingQuestions.Add(CleanText)
+		Else
+			Log("Repeated queued question ignored: " & CleanText)
+		End If
+		'Do not change CurrentQuestion or ActiveQuestion here.
+		PendingQuestions.Add(CleanText)
+
+		lblStatus.Text = "Follow-up question saved. " & _
+            PendingQuestions.Size & " question(s) waiting."
+
+		RestartListening
+
+	End If
+
+End Sub
+
+Private Sub QuestionAlreadyQueued(Question As String) As Boolean
+
+	Dim NormalizedQuestion As String
+	NormalizedQuestion = NormalizeSpeech(Question)
+
+	For Each ExistingQuestion As String In PendingQuestions
+		If NormalizeSpeech(ExistingQuestion) = NormalizedQuestion Then
+			Return True
+		End If
+	Next
+
+	Return False
+
+End Sub
+
+Private Sub RestartListening
+	If AutoMode = False Then Return
+
+	Sleep(900)
+
+	If AutoMode = True And IsListening = False Then
+		StartListening
+	End If
+End Sub
+
+
+
+
+Private Sub ShouldSendToAI(Text As String) As Boolean
+
+	Dim q As String = NormalizeSpeech(Text)
+
+	If q.Length < 3 Then Return False
+
+	'Ignore an immediate duplicate caused by Android returning
+	'the same speech result more than once.
+	If q = LastQuestion And _
+        DateTime.Now - LastQuestionTime < 5000 Then
+
+		Log("Duplicate question ignored: " & q)
+		Return False
+	End If
+
+	If LooksLikeQuestion(Text) = False Then
+		Return False
+	End If
+
+	LastQuestion = q
+	LastQuestionTime = DateTime.Now
+
+	Return True
+
+End Sub
+
+Private Sub SendQuestionToAI(Question As String)
+	If IsBusy = True Then Return
+	
+	IsBusy = True
+	
+	ActiveQuestion = Question
+	CurrentQuestion = Question
+	
+	lblStatus.Text = "Question detected. AI is preparing answer..."
+	txtAnswer.Text = "Question heard:" & CRLF & Question & CRLF & CRLF & "AI is preparing your answer..."
+	
+	Dim prompt As String = BuildPrompt(Question)
+	
+	Dim EstimatedTokens As Int = prompt.Length / 4
+	lblStatus.Text = "Question detected. Estimated tokens: " & EstimatedTokens
+	
+	Dim messages As List
+	messages.Initialize
+	
+	Dim systemMsg As Map
+	systemMsg.Initialize
+	systemMsg.Put("role", "system")
+	systemMsg.Put("content", "You are an interview preparation coach. Help the candidate answer interview questions honestly and professionally. Use the CV and job description. Do not invent experience. Use transferable skills if direct experience is missing.")
+	messages.Add(systemMsg)
+	
+	Dim userMsg As Map
+	userMsg.Initialize
+	userMsg.Put("role", "user")
+	userMsg.Put("content", prompt)
+	messages.Add(userMsg)
+	
+	Dim data As Map
+	data.Initialize
+	data.Put("model", ModelName)
+	data.Put("messages", messages)
+	data.Put("temperature", 0.3)
+	data.Put("max_completion_tokens", 450)
+	data.Put("reasoning_effort", "low")
+	
+	Dim gen As JSONGenerator
+	gen.Initialize(data)
+	
+	AIRequestCounter = AIRequestCounter + 1
+	CurrentAIJobName = "ai_answer_" & AIRequestCounter
+	
+	Dim Job As HttpJob
+	Job.Initialize(CurrentAIJobName, Me)
+	Job.PostString(ApiUrl, gen.ToString)
+	Job.GetRequest.SetContentType("application/json")
+	Job.GetRequest.SetHeader("Authorization", "Bearer " & GroqKey)
+End Sub
+
+Private Sub BuildPrompt(Question As String) As String
+
+	Dim CV As String = LimitText(CVText, 2500)
+	Dim JD As String = LimitText(JDText, 2000)
+
+	Dim PreparedQuestions As String
+	PreparedQuestions = LimitText(QuestionsText, 1500)
+
+	Dim sb As StringBuilder
+	sb.Initialize
+
+	sb.Append("You are helping me prepare an answer to an interview question.").Append(CRLF)
+	sb.Append("Use only the supplied information. Do not invent experience.").Append(CRLF)
+	sb.Append(CRLF)
+
+	sb.Append("CV SUMMARY / KEY EXPERIENCE:").Append(CRLF)
+	sb.Append(CV).Append(CRLF).Append(CRLF)
+
+	sb.Append("JOB DESCRIPTION:").Append(CRLF)
+	sb.Append(JD).Append(CRLF).Append(CRLF)
+
+	sb.Append("PREPARED INTERVIEW QUESTIONS AND NOTES:").Append(CRLF)
+	sb.Append(PreparedQuestions).Append(CRLF).Append(CRLF)
+	
+	If PreviousQuestion.Trim <> "" Then
+		sb.Append("PREVIOUS INTERVIEW QUESTION:").Append(CRLF)
+		sb.Append(PreviousQuestion).Append(CRLF).Append(CRLF)
+	End If
+
+	If PreviousAnswer.Trim <> "" Then
+		sb.Append("PREVIOUS SUGGESTED ANSWER:").Append(CRLF)
+		sb.Append(LimitText(PreviousAnswer, 1000)).Append(CRLF).Append(CRLF)
+	End If
+
+	If RecentSpokenContext.Trim <> "" Then
+		sb.Append("RECENT RECOGNISED SPEECH:").Append(CRLF)
+		sb.Append(LimitText(RecentSpokenContext, 800)).Append(CRLF)
+		sb.Append("This may contain the candidate's spoken answer or other interview context.").Append(CRLF)
+		sb.Append("Use it cautiously because automatic speech recognition may be inaccurate.").Append(CRLF)
+		sb.Append(CRLF)
+	End If
+	
+
+	sb.Append("QUESTION DETECTED:").Append(CRLF)
+	sb.Append(Question).Append(CRLF).Append(CRLF)
+
+	sb.Append("Produce:").Append(CRLF)
+	sb.Append("1. A natural spoken answer of no more than 180 words.").Append(CRLF)
+	sb.Append("2. A shorter 30-second version.").Append(CRLF)
+	sb.Append(CRLF)
+
+	sb.Append("Rules:").Append(CRLF)
+	sb.Append("1. Answer the precise question asked.").Append(CRLF)
+	sb.Append("2. Use short sentences that are easy to say aloud.").Append(CRLF)
+	sb.Append("3. Use STAR only for competency or example questions.").Append(CRLF)
+	sb.Append("4. Connect the answer to the job description.").Append(CRLF)
+	sb.Append("5. Do not invent qualifications, results or experience.").Append(CRLF)
+	sb.Append("6. Use transferable experience when direct experience is unavailable.").Append(CRLF)
+	sb.Append("7. Put the most important point in the first sentence.").Append(CRLF)
+	sb.Append("8. Do not mention AI, the CV, this prompt or these instructions.").Append(CRLF)
+	sb.Append("9. If this is a follow-up question, use the previous question and answer as context.").Append(CRLF)
+	sb.Append("10. Do not repeat the whole previous answer; answer only the follow-up point.").Append(CRLF)
+	sb.Append("11. Interpret words such as 'that', 'this', or 'it' using the previous interview exchange.").Append(CRLF)
+	sb.Append("12. If the follow-up is genuinely ambiguous, provide the most likely concise interpretation without inventing facts.").Append(CRLF)
+
+	Return sb.ToString
+
+End Sub
+Private Sub LimitText(s As String, MaxChars As Int) As String
+	If s.Length > MaxChars Then
+		Return s.SubString2(0, MaxChars) & CRLF & "[Text shortened because it was too long]"
+	End If
+	
+	Return s
+End Sub
+
+Private Sub AppendTranscript(ItemType As String, Text As String)
+	If Text.Trim = "" Then Return
+
+	If SessionStartedAt = 0 Then SessionStartedAt = DateTime.Now
+
+	Dim TimeStamp As String = DateTime.Time(DateTime.Now)
+	FullTranscript = FullTranscript & _
+		"[" & TimeStamp & "] " & ItemType & CRLF & _
+		Text.Trim & CRLF & CRLF
+End Sub
+
+Private Sub SaveTranscript As String
+	Try
+		If FullTranscript.Trim = "" Then Return ""
+
+		Dim StartedText As String
+		If SessionStartedAt > 0 Then
+			StartedText = DateTime.Date(SessionStartedAt) & " " & DateTime.Time(SessionStartedAt)
+		Else
+			StartedText = "Unknown"
+		End If
+
+		Dim FileName As String
+		FileName = "Interview_Transcript_" & _
+			DateTime.Date(DateTime.Now) & "_" & DateTime.Time(DateTime.Now) & ".txt"
+		FileName = MakeSafeFileName(FileName)
+
+		Dim TextToSave As String
+		TextToSave = "INTERVIEW TRANSCRIPT" & CRLF & _
+			"Started: " & StartedText & CRLF & _
+			"Saved: " & DateTime.Date(DateTime.Now) & " " & DateTime.Time(DateTime.Now) & CRLF & _
+			"Note: This is an automatic speech-recognition transcript and may contain mistakes." & CRLF & _
+			"------------------------------------------------------------" & CRLF & CRLF & _
+			FullTranscript
+
+		File.WriteString(File.DirInternal, FileName, TextToSave)
+		LastSavedTranscriptFile = FileName
+
+		Return FileName
+
+	Catch
+		Log(LastException)
+		ToastMessageShow("Transcript save error: " & LastException.Message, True)
+		Return ""
+	End Try
+End Sub
+
+Private Sub MakeSafeFileName(FileName As String) As String
+	Dim SafeName As String = FileName
+	SafeName = SafeName.Replace("/", "-")
+	SafeName = SafeName.Replace("\", "-")
+	SafeName = SafeName.Replace(":", "-")
+	SafeName = SafeName.Replace("*", "-")
+	SafeName = SafeName.Replace("?", "-")
+	SafeName = SafeName.Replace(Chr(34), "-")
+	SafeName = SafeName.Replace("<", "-")
+	SafeName = SafeName.Replace(">", "-")
+	SafeName = SafeName.Replace("|", "-")
+	SafeName = SafeName.Replace(" ", "_")
+	Return SafeName
+End Sub
+
+Sub JobDone(Job As HttpJob)
+	'Ignore an old response after Clear, or after a newer request was started.
+	If Job.JobName <> CurrentAIJobName Then
+		Job.Release
+		Return
+	End If
+	
+	If Job.JobName.StartsWith("ai_answer_") Then
+		
+		If Job.Success Then
+			Try
+				Dim parser As JSONParser
+				parser.Initialize(Job.GetString)
+				
+				Dim root As Map = parser.NextObject
+				Dim choices As List = root.Get("choices")
+				Dim firstChoice As Map = choices.Get(0)
+				Dim message As Map = firstChoice.Get("message")
+				Dim answer As String = message.Get("content")
+				
+				PreviousQuestion = ActiveQuestion
+				PreviousAnswer = answer
+				
+				'PreviousQuestion = CurrentQuestion
+				PreviousAnswer = answer
+				
+				txtAnswer.Text = answer
+				SpeakAnswer(answer)
+				AppendTranscript("AI SUGGESTED ANSWER", answer)
+				lblStatus.Text = "Answer ready. Listening again..."
+				
+			Catch
+				txtAnswer.Text = "AI replied, but I could not read the response correctly." & CRLF & Job.GetString
+				AppendTranscript("AI ERROR", "The AI response could not be parsed.")
+				lblStatus.Text = "Parsing error."
+			End Try
+		Else
+
+			Dim ErrorText As String = Job.ErrorMessage
+
+			If ErrorText.Contains("401") Then
+
+				txtAnswer.Text = "The Groq API key is invalid or has been revoked."
+				lblStatus.Text = "Invalid API key."
+
+			Else If ErrorText.Contains("429") Then
+
+				txtAnswer.Text = "Groq's request limit or account quota was reached. " & _
+            "Wait briefly and try again."
+
+				lblStatus.Text = "Groq rate limit reached."
+
+			Else If ErrorText.ToLowerCase.Contains("timeout") Then
+
+				txtAnswer.Text = "The AI request timed out. Check the connection and try again."
+				lblStatus.Text = "Request timed out."
+
+			Else
+
+				txtAnswer.Text = "AI request failed:" & CRLF & ErrorText
+				lblStatus.Text = "AI request failed."
+
+			End If
+
+			AppendTranscript("AI ERROR", ErrorText)
+
+		End If
+		
+		IsBusy = False
+		CurrentAIJobName = ""
+		
+		ActiveQuestion = ""
+
+		If PendingQuestions.Size > 0 Then
+
+			Dim NextQuestion As String
+			NextQuestion = PendingQuestions.Get(0)
+
+			PendingQuestions.RemoveAt(0)
+
+			lblHeard.Text = NextQuestion
+			CurrentQuestion = NextQuestion
+
+			SendQuestionToAI(NextQuestion)
+
+		Else If AutoMode = True Then
+
+			RestartListening
+
+		End If
+	
+	End If
+	
+	Job.Release
+End Sub
+
+
+'REQUIRED MANIFEST PERMISSIONS:
+'AddPermission(android.permission.RECORD_AUDIO)
+'AddPermission(android.permission.INTERNET)
