@@ -1,0 +1,7 @@
+Sub Process_Globals
+	Public ApiKey As String = "g"
+	Public ApiUrl As String = "https://api.groq.com/openai/v1/chat/completions"
+	Public ModelName As String = "llama-3.1-8b-instant"
+	
+	
+End Sub
